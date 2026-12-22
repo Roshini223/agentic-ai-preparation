@@ -72,3 +72,4 @@ class PostgresReadTool(BaseModel):
 class QueryResponse(BaseModel):
     response: str
     executed_tools: list[str]
+
