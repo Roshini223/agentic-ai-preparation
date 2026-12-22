@@ -1,35 +1,38 @@
 import asyncio
-from fastapi import FastAPI, HTTPException
-from pydantic import BaseModel, Field
-
-app = FastAPI(
-    title="Agentic AI Gateway",
-    description="Production-style async API for LangGraph & MCP agents",
-    version="1.0.0"
+from schemas import (
+    GraphSearchRoute,
+    RoutingDecision,
+    SQLSearchRoute,
+    VectorSearchRoute,
 )
 
-class QueryRequest(BaseModel):
-    prompt: str = Field(..., min_length=3, description="User question for the agent")
-    use_mcp_tools: bool = True
 
-class QueryResponse(BaseModel):
-    response: str
-    executed_tools: list[str]
+class AgentRuntime:
+    def __init__(self, max_concurrency: int = 3) -> None:
+        self.semaphore = asyncio.Semaphore(max_concurrency)
+        self.connected = True
 
-@app.get("/health")
-async def health_check():
-    return {"status": "healthy"}
+    async def close(self) -> None:
+        self.connected = False
 
-@app.post("/agent/invoke", response_model=QueryResponse)
-async def invoke_agent(request: QueryRequest):
-    if "drop table" in request.prompt.lower():
-        raise HTTPException(status_code=400, detail="Blocked by safety guardrail.")
-    
-    # Simulate concurrent agent steps
-    await asyncio.sleep(1)
-    tools = ["RAG_Retriever", "MCP_Server"] if request.use_mcp_tools else ["RAG_Retriever"]
-    
-    return QueryResponse(
-        response=f"Agent processed: {request.prompt}",
-        executed_tools=tools
-    )
+
+async def run_single_route(route: RoutingDecision, runtime: AgentRuntime) -> str:
+    async with runtime.semaphore:
+        try:
+            async with asyncio.timeout(1.5):
+                await asyncio.sleep(0.2)
+                if isinstance(route, VectorSearchRoute):
+                    return f"qdrant:{route.semantic_query} (top_k={route.top_k})"
+                if isinstance(route, GraphSearchRoute):
+                    return f"neo4j:{route.entity_name} (hops={route.hop_depth})"
+                if isinstance(route, SQLSearchRoute):
+                    return f"postgres:{route.table_name}.{route.filter_column}"
+        except TimeoutError:
+            return f"{route.store_type}:timeout"
+    return f"{route.store_type}:unknown"
+
+
+async def execute_routes(routes: list[RoutingDecision], runtime: AgentRuntime) -> list[str]:
+    async with asyncio.TaskGroup() as tg:
+        tasks = [tg.create_task(run_single_route(route, runtime)) for route in routes]
+    return [task.result() for task in tasks]
